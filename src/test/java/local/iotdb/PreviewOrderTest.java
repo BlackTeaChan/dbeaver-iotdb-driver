@@ -9,7 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class PreviewOrderTest {
-    private static final String GRID = "SELECT * FROM `root.demo`.`line`.`meter.s0`";
+    private static final String GRID = "SELECT * FROM `root.demo`.`line.meter.s0`";
     private static final String NATIVE = "SELECT `s0` AS `s0` FROM root.demo.line.meter";
 
     private static void check(String tail, String expected) throws SQLException {

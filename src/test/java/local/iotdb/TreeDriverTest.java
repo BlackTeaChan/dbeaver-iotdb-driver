@@ -32,43 +32,74 @@ class TreeDriverTest {
     }
 
     @Test
-    void mapsDottedPathsAndDirectMeasurements() throws SQLException {
+    void exposesStorageGroupsWithoutSchemas() throws SQLException {
         DatabaseMetaData metadata = browsingSession().getMetaData();
         try (ResultSet catalogs = metadata.getCatalogs()) {
             assertTrue(catalogs.next());
             assertEquals("root.demo", catalogs.getString("TABLE_CAT"));
             assertFalse(catalogs.next());
         }
-        try (ResultSet schemas = metadata.getSchemas()) {
-            assertTrue(schemas.next());
-            assertEquals("line.a", schemas.getString("TABLE_SCHEM"));
-            assertTrue(schemas.next());
-            assertEquals("直属测点", schemas.getString("TABLE_SCHEM"));
+        assertFalse(metadata.supportsSchemasInDataManipulation());
+        assertTrue(metadata.supportsCatalogsInDataManipulation());
+        try (ResultSet schemas = metadata.getSchemas();
+             ResultSet filtered = metadata.getSchemas("root.demo", "%")) {
+            assertEquals("TABLE_SCHEM", schemas.getMetaData().getColumnName(1));
             assertFalse(schemas.next());
+            assertFalse(filtered.next());
         }
-        try (ResultSet tables = metadata.getTables("root.demo", "line.a", "**", null)) {
-            assertTrue(tables.next());
-            assertEquals("meter.amps", tables.getString("TABLE_NAME"));
-            assertTrue(tables.next());
-            assertEquals("meter.volts", tables.getString("TABLE_NAME"));
+    }
+
+    @Test
+    void listsEveryDepthInOneCatalogWithoutLosingRepeatedNames() throws SQLException {
+        DatabaseMetaData metadata = browsingSession().getMetaData();
+        try (ResultSet tables = metadata.getTables("root.demo", null, "**", null)) {
+            for (String path : Arrays.asList("line.a.meter.amps", "line.a.meter.volts",
+                    "line.b.zone.rack.meter.volts", "meter.ready")) {
+                assertTrue(tables.next());
+                assertEquals("root.demo", tables.getString("TABLE_CAT"));
+                assertNull(tables.getString("TABLE_SCHEM"));
+                assertEquals(path, tables.getString("TABLE_NAME"));
+                assertTrue(tables.getString("REMARKS").startsWith("root.demo." + path + " "));
+            }
             assertFalse(tables.next());
         }
-        try (ResultSet tables = metadata.getTables("root.demo", "直属测点", "meter.%", new String[]{"TABLE"})) {
+    }
+
+    @Test
+    void filtersTablesByCompleteRelativePathAndStorageGroup() throws SQLException {
+        DatabaseMetaData metadata = browsingSession().getMetaData();
+        try (ResultSet tables = metadata.getTables("root.demo", "", "meter.%", new String[]{"TABLE"})) {
             assertTrue(tables.next());
             assertEquals("meter.ready", tables.getString("TABLE_NAME"));
             assertFalse(tables.next());
+        }
+        try (ResultSet tables = metadata.getTables(null, "%", "line.%.meter.volts", null)) {
+            assertTrue(tables.next());
+            assertEquals("line.a.meter.volts", tables.getString("TABLE_NAME"));
+            assertTrue(tables.next());
+            assertEquals("line.b.zone.rack.meter.volts", tables.getString("TABLE_NAME"));
+            assertFalse(tables.next());
+        }
+        try (ResultSet absent = metadata.getTables("root.other", null, "%", null);
+             ResultSet schema = metadata.getTables("root.demo", "line", "%", null)) {
+            assertFalse(absent.next());
+            assertFalse(schema.next());
         }
     }
 
     @Test
     void exposesTimeAndMeasurementColumnsInOrder() throws SQLException {
         DatabaseMetaData metadata = browsingSession().getMetaData();
-        try (ResultSet columns = metadata.getColumns("root.demo", "line.a", "meter.volts", "%")) {
+        try (ResultSet columns = metadata.getColumns("root.demo", null, "line.a.meter.volts", "%")) {
             assertTrue(columns.next());
+            assertNull(columns.getString("TABLE_SCHEM"));
+            assertEquals("line.a.meter.volts", columns.getString("TABLE_NAME"));
             assertEquals("Time", columns.getString("COLUMN_NAME"));
             assertEquals(Types.TIMESTAMP, columns.getInt("DATA_TYPE"));
             assertEquals(3, columns.getInt("DECIMAL_DIGITS"));
             assertTrue(columns.next());
+            assertNull(columns.getString("TABLE_SCHEM"));
+            assertEquals("root.demo.line.a.meter.volts", columns.getString("REMARKS"));
             assertEquals("volts", columns.getString("COLUMN_NAME"));
             assertEquals(Types.FLOAT, columns.getInt("DATA_TYPE"));
             assertFalse(columns.next());
@@ -97,6 +128,7 @@ class TreeDriverTest {
                     assertEquals("SHOW TIMESERIES", args[0]);
                     return MetadataRows.result("path alias storage_group data_type", Arrays.asList(
                             new Object[]{"root.demo.meter.ready", null, "root.demo", "BOOLEAN"},
+                            new Object[]{"root.demo.line.b.zone.rack.meter.volts", null, "root.demo", "DOUBLE"},
                             new Object[]{"root.demo.line.a.meter.volts", null, "root.demo", "FLOAT"},
                             new Object[]{"root.demo.line.a.meter.amps", null, "root.demo", "DOUBLE"}));
                 case "close":

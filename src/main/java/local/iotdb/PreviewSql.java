@@ -63,9 +63,10 @@ final class PreviewSql {
     }
 
     private static Series resolve(String name, List<Series> series) throws SQLException {
+        boolean qualified = name.startsWith("root.");
         Series chosen = null;
         for (Series candidate : series) {
-            if (candidate.matchesName(name)) {
+            if (name.equals(qualified ? candidate.path : candidate.relativePath)) {
                 if (chosen != null) {
                     throw new SQLException("Ambiguous series. Use the fully qualified name.");
                 }

@@ -21,19 +21,19 @@ class PreviewSqlTest {
     @Test
     void mapsDirectSeriesAndCounts() throws SQLException {
         assertEquals("SELECT `amps` AS `amps` FROM root.demo.meter",
-                preview.translate("SELECT * FROM `root.demo`.直属测点.`meter.amps`"));
+                preview.translate("SELECT * FROM `root.demo`.`meter.amps`"));
         assertEquals("SELECT COUNT(`volts`) FROM root.demo.a.meter WHERE time > 1",
-                preview.translate("select count(*) from a.`meter.volts` WHERE time > 1"));
+                preview.translate("select count(*) from `root.demo`.`a.meter.volts` WHERE time > 1"));
     }
 
     @Test
     void legacyPreviewUnquotesOnlyKnownColumnsAndPreservesFilterText() throws SQLException {
         PreviewSql legacy = new PreviewSql(source, () -> ServerVersion.parse("0.12.6"));
         assertEquals("SELECT amps AS amps FROM root.demo.meter WHERE Time > 1 AND amps > 2 ORDER BY TIME DESC LIMIT 5",
-                legacy.translate("SELECT * FROM `root.demo`.直属测点.`meter.amps` WHERE `Time` > 1 "
+                legacy.translate("SELECT * FROM `root.demo`.`meter.amps` WHERE `Time` > 1 "
                         + "AND `amps` > 2 ORDER BY `Time` DESC LIMIT 5"));
         assertEquals("SELECT COUNT(volts) FROM root.demo.a.meter WHERE volts > 5",
-                legacy.translate("SELECT COUNT(*) FROM a.`meter.volts` WHERE `volts` > 5"));
+                legacy.translate("SELECT COUNT(*) FROM `a.meter.volts` WHERE `volts` > 5"));
         assertEquals("SELECT amps AS amps FROM root.demo.meter WHERE amps = '`amps` ORDER BY 1'",
                 legacy.translate("SELECT * FROM meter.amps WHERE `amps` = '`amps` ORDER BY 1'"));
         String nativeSql = "SELECT `amps` FROM root.demo.meter";
@@ -46,12 +46,25 @@ class PreviewSqlTest {
                 () -> Collections.singletonList(new Series("root.示例.产线.点位1.s0", "root.示例", "DOUBLE")),
                 () -> ServerVersion.parse("0.12.6"));
         assertEquals("SELECT s0 AS s0 FROM root.示例.产线.点位1",
-                legacy.translate("SELECT * FROM `root.示例`.产线.`点位1.s0`"));
+                legacy.translate("SELECT * FROM `root.示例`.`产线.点位1.s0`"));
     }
 
     @Test
-    void refusesAmbiguousNamesAndQuotedNodes() {
-        assertThrows(SQLException.class, () -> preview.translate("SELECT * FROM meter.volts"));
+    void resolvesFullRelativePathsAndRejectsAmbiguousCatalogs() throws SQLException {
+        PreviewSql deep = new PreviewSql(() -> Arrays.asList(
+                new Series("root.demo.point.s0", "root.demo", "FLOAT"),
+                new Series("root.demo.a.b.c.d.point.s0", "root.demo", "FLOAT"),
+                new Series("root.other.point.s0", "root.other", "FLOAT")), () -> ServerVersion.parse("0.12.6"));
+        assertEquals("SELECT s0 AS s0 FROM root.demo.a.b.c.d.point",
+                deep.translate("SELECT * FROM `root.demo`.`a.b.c.d.point.s0`"));
+        assertEquals("SELECT s0 AS s0 FROM root.other.point",
+                deep.translate("SELECT * FROM `root.other`.`point.s0`"));
+        assertThrows(SQLException.class, () -> deep.translate("SELECT * FROM `point.s0`"));
+        assertEquals("SELECT * FROM meter.volts", preview.translate("SELECT * FROM meter.volts"));
+    }
+
+    @Test
+    void refusesUnsupportedQuotedNodes() {
         PreviewSql special = new PreviewSql(
                 () -> Collections.singletonList(new Series("root.demo.meter-a.amps", "root.demo", "INT32")),
                 () -> ServerVersion.parse("0.12.6"));

@@ -3,14 +3,11 @@ package local.iotdb;
 import java.sql.SQLException;
 import java.sql.Types;
 
-/** The catalog, schema and table DBeaver displays for one IoTDB timeseries. */
+/** One JDBC table per timeseries, named relative to its storage group. */
 final class Series {
-    private static final String DIRECT = "直属测点";
-
     final String path;
     final String catalog;
-    final String folder;
-    final String leaf;
+    final String relativePath;
     final String device;
     final String sensor;
     final String type;
@@ -21,22 +18,12 @@ final class Series {
         }
         this.path = path;
         this.catalog = catalog;
+        this.relativePath = path.substring(catalog.length() + 1);
         this.type = type;
 
         int last = path.lastIndexOf('.');
         device = path.substring(0, last);
         sensor = path.substring(last + 1);
-
-        // Preserve device.measurement as one leaf. Deeper folders share a dotted schema name.
-        int boundary = device.lastIndexOf('.');
-        boolean direct = boundary <= catalog.length();
-        folder = direct ? DIRECT : device.substring(catalog.length() + 1, boundary);
-        leaf = path.substring(direct ? catalog.length() + 1 : boundary + 1);
-    }
-
-    boolean matchesName(String name) {
-        return name.equals(leaf) || name.equals(folder + "." + leaf)
-                || name.equals(catalog + "." + folder + "." + leaf);
     }
 
     int jdbcType() {

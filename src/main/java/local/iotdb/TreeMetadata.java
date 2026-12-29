@@ -17,7 +17,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-/** Expose storage groups, path folders and timeseries as JDBC catalogs, schemas and tables. */
+/** Expose storage groups as JDBC catalogs and their complete relative paths as tables. */
 final class TreeMetadata {
     private static final long CACHE_NANOS = TimeUnit.SECONDS.toNanos(5);
 
@@ -81,20 +81,23 @@ final class TreeMetadata {
             case "getCatalogTerm":
                 return "Storage group";
             case "getSchemaTerm":
-                return "Path";
+                return "";
             case "getSearchStringEscape":
                 return "\\";
             case "getCatalogSeparator":
                 return ".";
-            case "supportsSchemasInDataManipulation":
             case "supportsCatalogsInDataManipulation":
-            case "supportsSchemasInTableDefinitions":
             case "supportsCatalogsInTableDefinitions":
             case "supportsMixedCaseIdentifiers":
             case "supportsMixedCaseQuotedIdentifiers":
             case "isReadOnly":
             case "isCatalogAtStart":
                 return true;
+            case "supportsSchemasInDataManipulation":
+            case "supportsSchemasInTableDefinitions":
+            case "supportsSchemasInIndexDefinitions":
+            case "supportsSchemasInPrivilegeDefinitions":
+            case "supportsSchemasInProcedureCalls":
             case "storesUpperCaseIdentifiers":
             case "storesUpperCaseQuotedIdentifiers":
             case "storesLowerCaseIdentifiers":
@@ -103,7 +106,7 @@ final class TreeMetadata {
             case "getCatalogs":
                 return catalogs();
             case "getSchemas":
-                return schemas(args);
+                return MetadataRows.empty("TABLE_SCHEM TABLE_CATALOG");
             case "getTableTypes":
                 return MetadataRows.result("TABLE_TYPE", Collections.singletonList(new Object[]{"TABLE"}));
             case "getTables":
@@ -138,17 +141,6 @@ final class TreeMetadata {
         return MetadataRows.result("TABLE_CAT", rows);
     }
 
-    private ResultSet schemas(Object[] args) throws SQLException {
-        List<Object[]> rows = new ArrayList<>();
-        Set<List<String>> seen = new HashSet<>();
-        for (Series series : refresh()) {
-            if (matchesFolder(args, series) && seen.add(Arrays.asList(series.catalog, series.folder))) {
-                rows.add(new Object[]{series.folder, series.catalog});
-            }
-        }
-        return MetadataRows.result("TABLE_SCHEM TABLE_CATALOG", rows);
-    }
-
     private ResultSet tables(Object[] args) throws SQLException {
         String[] types = (String[]) args[3];
         if (types != null && !Arrays.asList(types).contains("TABLE")) {
@@ -157,7 +149,7 @@ final class TreeMetadata {
         List<Object[]> rows = new ArrayList<>();
         for (Series series : refresh()) {
             if (matchesTable(args, series)) {
-                rows.add(new Object[]{series.catalog, series.folder, series.leaf, "TABLE",
+                rows.add(new Object[]{series.catalog, null, series.relativePath, "TABLE",
                         series.path + "  [" + series.type + "]"});
             }
         }
@@ -172,12 +164,12 @@ final class TreeMetadata {
             }
             String column = (String) args[3];
             if (matches(column, "Time")) {
-                rows.add(new Object[]{series.catalog, series.folder, series.leaf, "Time",
+                rows.add(new Object[]{series.catalog, null, series.relativePath, "Time",
                         Types.TIMESTAMP, "TIMESTAMP", 23, null, 3, 10, DatabaseMetaData.columnNoNulls,
                         "Time", null, null, null, null, 1, "NO", null, null, null, null, "NO", "NO"});
             }
             if (matches(column, series.sensor)) {
-                rows.add(new Object[]{series.catalog, series.folder, series.leaf, series.sensor,
+                rows.add(new Object[]{series.catalog, null, series.relativePath, series.sensor,
                         series.jdbcType(), series.type, null, null, null, 10, DatabaseMetaData.columnNullable,
                         series.path, null, null, null, null, 2, "YES", null, null, null, null, "NO", "NO"});
             }
@@ -185,12 +177,11 @@ final class TreeMetadata {
         return MetadataRows.result(MetadataRows.COLUMNS, rows);
     }
 
-    private static boolean matchesFolder(Object[] args, Series series) {
-        return args == null || (matches((String) args[0], series.catalog) && matches((String) args[1], series.folder));
-    }
-
     private static boolean matchesTable(Object[] args, Series series) {
-        return matchesFolder(args, series) && matches((String) args[2], series.leaf);
+        String catalog = (String) args[0];
+        return (catalog == null || catalog.equals(series.catalog))
+                && matches((String) args[1], "")
+                && matches((String) args[2], series.relativePath);
     }
 
     // JDBC uses % and _, while DBeaver may also send * or **.
