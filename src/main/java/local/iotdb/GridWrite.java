@@ -3,7 +3,6 @@ package local.iotdb;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
-import java.sql.Timestamp;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -92,13 +91,7 @@ final class GridWrite {
                 }
                 // UPDATE binds the value before the key. IoTDB requires time first in INSERT.
                 if (index == timeIndex) {
-                    if (args[1] instanceof Timestamp) {
-                        statement.setLong(1, ((Timestamp) args[1]).getTime());
-                    } else if (args[1] instanceof Long || args[1] instanceof Integer) {
-                        statement.setLong(1, ((Number) args[1]).longValue());
-                    } else {
-                        throw new SQLException("Expected a timestamp or epoch milliseconds.");
-                    }
+                    statement.setLong(1, GridTime.toMillis(args[1]));
                     return null;
                 }
                 if (args[1] instanceof String) {

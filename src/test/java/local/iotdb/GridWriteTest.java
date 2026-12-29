@@ -28,6 +28,33 @@ class GridWriteTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"0.12.6", "0.13.4"})
+    void insertsManuallyEnteredGridTimeAsEpochMilliseconds(String version) throws SQLException {
+        String sql = "INSERT INTO " + TABLE + " (`Time`, s0) VALUES (?, ?)";
+        try (PreparedStatement insert = session(version, "DOUBLE").prepareStatement(sql)) {
+            insert.setString(1, "2026-12-29 00:00:00");
+            insert.setDouble(2, 123.456);
+            insert.executeUpdate();
+            assertEquals("1=" + Timestamp.valueOf("2026-12-29 00:00:00").getTime(), events.get(1));
+            assertEquals("2=123.456", events.get(2));
+            assertEquals("executeUpdate", events.get(3));
+        }
+    }
+
+    @Test
+    void convertsTextKeysForUpdatesAndRejectsInvalidTimesBeforeBinding() throws SQLException {
+        String sql = "UPDATE " + TABLE + " SET s0=? WHERE `Time`=?";
+        try (PreparedStatement update = session("0.13.4", "DOUBLE").prepareStatement(sql)) {
+            update.setDouble(1, 123.456);
+            SQLException error = assertThrows(SQLException.class, () -> update.setString(2, "2026-02-29 00:00:00"));
+            assertEquals("22007", error.getSQLState());
+            assertEquals(2, events.size());
+            update.setObject(2, " 1970-01-01 08:00:00.007 GMT+08:00 ");
+            assertEquals("1=7", events.get(2));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.12.6", "0.13.4"})
     void bindsOneMeasurementAndItsExactTimestamp(String version) throws SQLException {
         Connection connection = session(version, "INT32");
         String sensor = version.equals("0.12.6") ? "s0" : "`s0`";
