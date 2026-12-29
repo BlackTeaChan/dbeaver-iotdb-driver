@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -25,6 +26,56 @@ import org.junit.jupiter.params.provider.ValueSource;
 class GridWriteTest {
     private static final String TABLE = "`root.demo`.`line.dev.s0`";
     private final List<String> events = new ArrayList<>();
+    private final List<String> setters = new ArrayList<>();
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.12.6", "0.13.4"})
+    void insertsDBeaverTextTimeAndDecimalIntoFloatSeries(String version) throws SQLException {
+        String sql = "INSERT INTO " + TABLE + " (`Time`, s0) VALUES (?, ?)";
+        try (PreparedStatement insert = session(version, "FLOAT").prepareStatement(sql)) {
+            insert.setString(1, "2026-12-29 00:00:00");
+            insert.setBigDecimal(2, new BigDecimal("123.456"));
+            insert.executeUpdate();
+            assertEquals(Arrays.asList("setLong", "setFloat"), setters);
+            assertEquals("1=" + Timestamp.valueOf("2026-12-29 00:00:00").getTime(), events.get(1));
+            assertEquals("2=123.456", events.get(2));
+            assertEquals("executeUpdate", events.get(3));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "INT32, 2147483647.00, setInt, 2147483647",
+            "INT64, 9223372036854775807, setLong, 9223372036854775807",
+            "FLOAT, 1.25E+1, setFloat, 12.5",
+            "DOUBLE, -123.456789123456, setDouble, -123.456789123456"
+    })
+    void convertsDecimalObjectUpdatesToNativeSetters(String type, String input, String method, String expected)
+            throws SQLException {
+        String sql = "UPDATE " + TABLE + " SET s0=? WHERE Time=?";
+        try (PreparedStatement update = session("0.13.4", type).prepareStatement(sql)) {
+            update.setObject(1, new BigDecimal(input), Types.DECIMAL);
+            update.setTimestamp(2, new Timestamp(123));
+            update.executeUpdate();
+            assertEquals(Arrays.asList(method, "setLong"), setters);
+            assertEquals("2=" + expected, events.get(1));
+            assertEquals("1=123", events.get(2));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "INT32, 123.456", "INT32, 2147483648", "INT64, -9223372036854775809", "INT64, -0.5",
+            "FLOAT, 1e39", "FLOAT, 1e-50", "DOUBLE, -1e309", "DOUBLE, 1e-400"
+    })
+    void rejectsFractionalIntegersAndOutOfRangeDecimalsBeforeBinding(String type, String value) throws SQLException {
+        String sql = "UPDATE " + TABLE + " SET s0=? WHERE Time=?";
+        try (PreparedStatement update = session("0.12.6", type).prepareStatement(sql)) {
+            SQLException error = assertThrows(SQLException.class, () -> update.setBigDecimal(1, new BigDecimal(value)));
+            assertEquals("22003", error.getSQLState());
+            assertTrue(setters.isEmpty());
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"0.12.6", "0.13.4"})
@@ -215,9 +266,17 @@ class GridWriteTest {
                 case "executeUpdate":
                     events.add("executeUpdate");
                     return 0;
-                default:
+                case "setInt":
+                case "setLong":
+                case "setFloat":
+                case "setDouble":
+                case "setString":
+                case "setBoolean":
+                    setters.add(method.getName());
                     events.add(args[0] + "=" + args[1]);
                     return null;
+                default:
+                    throw new AssertionError("Unsupported IoTDB setter: " + method);
             }
         });
         return TreeSession.open(JdbcProxy.wrap(Connection.class, (self, method, args) -> {

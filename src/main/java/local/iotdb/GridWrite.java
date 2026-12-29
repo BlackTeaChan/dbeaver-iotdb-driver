@@ -1,5 +1,6 @@
 package local.iotdb;
 
+import java.math.BigDecimal;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
@@ -94,62 +95,74 @@ final class GridWrite {
                     statement.setLong(1, GridTime.toMillis(args[1]));
                     return null;
                 }
-                if (args[1] instanceof String) {
-                    bindString(statement, (String) args[1]);
-                    return null;
-                }
-                if ("TEXT".equals(type) || !(args[1] instanceof Number || args[1] instanceof Boolean)) {
-                    throw new SQLException("Use native IoTDB SQL for this value.");
-                }
-                args[0] = 2;
+                bindMeasurement(statement, args[1]);
+                return null;
             }
             return JdbcProxy.call(statement, method, args);
         });
     }
 
-    // The Generic editor can bind even numeric measurements as strings. The upstream
-    // driver substitutes setString literally, so convert the value before binding it.
-    private void bindString(PreparedStatement statement, String value) throws SQLException {
+    // DBeaver sends decimals via setBigDecimal, which IoTDB JDBC 0.13 does not implement.
+    // Bind by the measurement type even when the editor uses setString or setObject.
+    private void bindMeasurement(PreparedStatement statement, Object value) throws SQLException {
+        if ("TEXT".equals(type)) {
+            // The upstream driver substitutes setString literally.
+            if (!(value instanceof String) || ((String) value).contains("'") || ((String) value).contains("\\")) {
+                throw new SQLException("Use native IoTDB SQL for this TEXT value.");
+            }
+            statement.setString(2, "'" + value + "'");
+            return;
+        }
+        if ("BOOLEAN".equals(type)) {
+            String flag = value.toString();
+            if (!"true".equalsIgnoreCase(flag) && !"false".equalsIgnoreCase(flag)) {
+                throw new SQLException("Expected true or false for a BOOLEAN measurement.", "22018");
+            }
+            statement.setBoolean(2, Boolean.parseBoolean(flag));
+            return;
+        }
+        if (!(value instanceof Number || value instanceof String)) {
+            throw new SQLException("Expected a numeric " + type + " measurement.", "22018");
+        }
+        bindNumber(statement, value);
+    }
+
+    private void bindNumber(PreparedStatement statement, Object value) throws SQLException {
         try {
+            Number number = value instanceof Number ? (Number) value : new BigDecimal(value.toString().trim());
             switch (type) {
                 case "INT32":
-                    statement.setInt(2, Integer.parseInt(value.trim()));
+                    statement.setInt(2, decimal(number).intValueExact());
                     return;
                 case "INT64":
-                    statement.setLong(2, Long.parseLong(value.trim()));
+                    statement.setLong(2, decimal(number).longValueExact());
                     return;
                 case "FLOAT":
-                    float f = Float.parseFloat(value);
-                    if (Float.isFinite(f)) {
+                    float f = number.floatValue();
+                    if (Float.isFinite(f) && (f != 0 || decimal(number).signum() == 0)) {
                         statement.setFloat(2, f);
                         return;
                     }
                     break;
                 case "DOUBLE":
-                    double d = Double.parseDouble(value);
-                    if (Double.isFinite(d)) {
+                    double d = number.doubleValue();
+                    if (Double.isFinite(d) && (d != 0 || decimal(number).signum() == 0)) {
                         statement.setDouble(2, d);
                         return;
                     }
                     break;
-                case "BOOLEAN":
-                    if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) {
-                        statement.setBoolean(2, Boolean.parseBoolean(value));
-                        return;
-                    }
-                    break;
-                case "TEXT":
-                    if (!value.contains("'") && !value.contains("\\")) {
-                        statement.setString(2, "'" + value + "'");
-                        return;
-                    }
-                    break;
                 default:
-                    break;
+                    throw new SQLFeatureNotSupportedException("Unsupported measurement type " + type);
             }
         } catch (NumberFormatException invalid) {
             throw new SQLException("Invalid " + type + " measurement.", "22018", invalid);
+        } catch (ArithmeticException invalid) {
+            throw new SQLException("Expected a whole number within the " + type + " range.", "22003", invalid);
         }
-        throw new SQLException("Use native IoTDB SQL for this " + type + " value.");
+        throw new SQLException("Measurement outside the " + type + " range.", "22003");
+    }
+
+    private static BigDecimal decimal(Number value) {
+        return value instanceof BigDecimal ? (BigDecimal) value : new BigDecimal(value.toString());
     }
 }
