@@ -2,7 +2,7 @@
 
 在 DBeaver 里按存储组浏览 Apache IoTDB 的时间序列。每个存储组下平铺显示完整的相对路径。双击测点即可查看时间和值，时间精确到毫秒。默认沿用 IoTDB 的返回顺序，点击 `Time` 列头可手动排序。
 
-这是基于官方 JDBC 0.13.4 驱动的只读适配器，当前仅接受本机 `127.0.0.1:6667`，支持 IoTDB 0.12.6 和 0.13.4。
+适配器基于官方 JDBC 0.13.4，支持连接本机和远程的 IoTDB 0.12.6、0.13.4，按账号权限查询和写入。
 
 ## 1. 构建
 
@@ -27,7 +27,19 @@ mvn clean package
 | URL 模板 | `jdbc:iotdb://{host}:{port}/` |
 | 默认端口 | `6667` |
 
-保存后新建连接，选择 **IoTDB 树形浏览**，使用 `jdbc:iotdb://127.0.0.1:6667/`，填写自己的 IoTDB 用户名和密码并测试连接。URL 无需附加 `sql_dialect` 等参数。建议使用只有查询权限的账号。
+保存后新建连接，选择 **IoTDB 树形浏览**，填写主机、RPC 端口和 IoTDB 账号密码，点击「测试连接」。主机支持 IPv4 地址或主机名，端口范围为 1 到 65535。也可以直接填写 URL，如本机 `jdbc:iotdb://127.0.0.1:6667/` 或远程 `jdbc:iotdb://iotdb.example.com:16667/`。请将示例地址换成实际地址，账号密码单独填写。URL 不支持 IPv6 字面量、数据库名称或 `sql_dialect` 等参数。
+
+旧版升级时，在驱动「库」中替换旧适配器 JAR，保留官方 JDBC 和依赖，确保只加载一个版本的适配器。在「高级参数」中按下表设置，断开并重新连接，再打开测点页。
+
+| 高级参数 | 值 |
+| --- | --- |
+| Driver cannot modify data（`read-only-data`） | `false` |
+| Driver cannot modify meta data（`read-only-meta-data`） | `false` |
+| Driver supports indexes（`supports-indexes`） | `true` |
+| Driver supports constraints（`supports-table-constraints`） | `true` |
+| Driver supports DDL transactions（`supports-ddl-transactions`） | `false` |
+
+只需浏览时，建议使用服务端只读账号。JDBC 客户端也可调用 `Connection.setReadOnly(true)` 拦截写入。
 
 连接测试中的「服务器」显示当前 IoTDB 实例的版本，「驱动程序」显示 JDBC 版本。连接 0.12.6 时，两行应分别显示 `0.12.6` 和 `0.13.4`。驱动优先读取服务端属性，必要时执行 `SHOW VERSION`，均不可用时显示 `UNKNOWN`。切换本机容器后，请断开并重新连接。
 
@@ -51,6 +63,18 @@ SELECT * FROM `root.demo`.`line.a.meter.volts`
 
 驱动将这条预览语句转换为对设备 `root.demo.line.a.meter` 的 `volts` 测点查询。
 
-- 从旧版升级时，移除驱动库中旧的适配器引用，添加新版 JAR，断开并重新连接，重新打开原来的测点页。
 - 若看不到存储组或预览 SQL 缺少存储组名称，在驱动「高级参数」中将 `omit-catalog`、`omit-single-catalog` 和 `omit-catalog-name` 设为 `false`，重新连接并刷新。
 - 自动预览支持由英文字母、汉字、数字和下划线组成的路径节点。连接 0.12.6 时，驱动会自动使用不带反引号的测点名。需要引号的特殊路径可在 SQL 编辑器中用原生 IoTDB 查询读取。
+
+## 4. 写入数据
+
+在 SQL 编辑器中使用原生 IoTDB 语法。以下示例假定测试库中已存在数值测点 `root.demo.line.a.meter.volts`。写入时使用设备路径和测点名，时间为毫秒时间戳。
+
+```sql
+INSERT INTO root.demo.line.a.meter(time,volts) VALUES (1700000000123,220.5);
+SELECT volts FROM root.demo.line.a.meter WHERE time = 1700000000123;
+```
+
+**相同测点、相同时间戳的再次写入会覆盖原值。** 保存前核对目标连接和时间，写入后不能依赖事务回滚。创建或删除时间序列后，在导航器中刷新存储组。
+
+在单测点「数据」页中，`Time` 用作行标识。新增行时填写时间和值，修改已有行时只改测点值，删除行时只删除对应时间点。保存后刷新即可核对结果。批量操作、特殊路径、包含单引号或反斜杠的文本请使用原生 SQL。

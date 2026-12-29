@@ -44,6 +44,10 @@ final class TreeMetadata {
         return version;
     }
 
+    synchronized void invalidate() {
+        snapshot = null;
+    }
+
     // Column lookups and previews can reuse the snapshot taken while expanding the tree.
     synchronized List<Series> currentSeries() throws SQLException {
         if (snapshot == null || System.nanoTime() - readAt >= CACHE_NANOS) {
@@ -76,6 +80,8 @@ final class TreeMetadata {
                 return serverVersion().major;
             case "getDatabaseMinorVersion":
                 return serverVersion().minor;
+            case "isReadOnly":
+                return handle.isReadOnly() || (delegate != null && delegate.isReadOnly());
             case "getIdentifierQuoteString":
                 return "`";
             case "getCatalogTerm":
@@ -90,9 +96,10 @@ final class TreeMetadata {
             case "supportsCatalogsInTableDefinitions":
             case "supportsMixedCaseIdentifiers":
             case "supportsMixedCaseQuotedIdentifiers":
-            case "isReadOnly":
             case "isCatalogAtStart":
                 return true;
+            // IoTDB supports Statement batches, but not PreparedStatement.addBatch() for grid edits.
+            case "supportsBatchUpdates":
             case "supportsSchemasInDataManipulation":
             case "supportsSchemasInTableDefinitions":
             case "supportsSchemasInIndexDefinitions":
@@ -114,7 +121,7 @@ final class TreeMetadata {
             case "getColumns":
                 return columns(args);
             case "getPrimaryKeys":
-                return MetadataRows.empty(MetadataRows.PRIMARY_KEYS);
+                return primaryKeys(args);
             case "getImportedKeys":
             case "getExportedKeys":
             case "getCrossReference":
@@ -175,6 +182,17 @@ final class TreeMetadata {
             }
         }
         return MetadataRows.result(MetadataRows.COLUMNS, rows);
+    }
+
+    // Each virtual table represents a single measurement with one value per timestamp.
+    private ResultSet primaryKeys(Object[] args) throws SQLException {
+        List<Object[]> rows = new ArrayList<>();
+        for (Series series : currentSeries()) {
+            if ((args[2] == null || series.relativePath.equals(args[2])) && matchesTable(args, series)) {
+                rows.add(new Object[]{series.catalog, null, series.relativePath, "Time", (short) 1, "PK_TIME"});
+            }
+        }
+        return MetadataRows.result(MetadataRows.PRIMARY_KEYS, rows);
     }
 
     private static boolean matchesTable(Object[] args, Series series) {

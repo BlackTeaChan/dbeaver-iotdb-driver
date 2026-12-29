@@ -1,0 +1,211 @@
+package local.iotdb;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+class GridWriteTest {
+    private static final String TABLE = "`root.demo`.`line.dev.s0`";
+    private final List<String> events = new ArrayList<>();
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.12.6", "0.13.4"})
+    void bindsOneMeasurementAndItsExactTimestamp(String version) throws SQLException {
+        Connection connection = session(version, "INT32");
+        String sensor = version.equals("0.12.6") ? "s0" : "`s0`";
+        String insert = "INSERT INTO root.demo.line.dev(time," + sensor + ") VALUES (?,?)";
+        try (PreparedStatement add = connection.prepareStatement(
+                "INSERT INTO " + TABLE + " (`Time`,s0) VALUES (?,?)", Statement.NO_GENERATED_KEYS)) {
+            add.setTimestamp(1, new Timestamp(1700000000123L));
+            add.setInt(2, 10);
+            add.executeUpdate();
+            assertEquals(Arrays.asList(insert, "1=1700000000123", "2=10", "executeUpdate"), events);
+        }
+        events.clear();
+        try (PreparedStatement update = connection.prepareStatement("UPDATE " + TABLE + " SET s0=? WHERE `Time`=?")) {
+            update.setInt(1, 11);
+            update.setObject(2, new Timestamp(123));
+            update.executeUpdate();
+            assertEquals(Arrays.asList(insert, "2=11", "1=123", "executeUpdate"), events);
+        }
+        events.clear();
+        try (PreparedStatement delete = connection.prepareStatement("DELETE FROM " + TABLE + " WHERE Time = ?")) {
+            delete.setLong(1, 123);
+            delete.executeUpdate();
+            assertEquals(Arrays.asList("DELETE FROM root.demo.line.dev." + sensor + " WHERE time = ?",
+                    "1=123", "executeUpdate"), events);
+        }
+    }
+
+    @Test
+    void quotesSimpleTextAndRejectsUnsupportedBindings() throws SQLException {
+        Connection connection = session("0.13.4", "TEXT");
+        try (PreparedStatement add = connection.prepareStatement(
+                "INSERT INTO " + TABLE + " (s0,Time) VALUES (?,?)")) {
+            add.setString(1, "测点 A");
+            add.setLong(2, 12L);
+            assertEquals("2='测点 A'", events.get(1));
+            assertEquals("1=12", events.get(2));
+            assertThrows(SQLException.class, () -> add.setString(1, "don't"));
+            assertThrows(SQLException.class, () -> add.setObject(1, "a\\b"));
+            assertThrows(SQLException.class, () -> add.setString(2, "yesterday"));
+            assertThrows(SQLException.class, () -> add.setNull(1, Types.VARCHAR));
+            assertThrows(SQLException.class, () -> add.setObject(1, null));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"INT32,37", "INT64,1700000000123", "FLOAT,3.25", "DOUBLE,-12.5", "BOOLEAN,true"})
+    void parsesValuesFromTheGenericTextEditor(String type, String value) throws SQLException {
+        try (PreparedStatement update = session("0.13.4", type).prepareStatement(
+                "UPDATE " + TABLE + " SET s0=? WHERE Time=?")) {
+            update.setString(1, value);
+            assertEquals("2=" + value, events.get(1));
+            assertThrows(SQLException.class, () -> update.setString(1, "1, 2"));
+            assertThrows(SQLException.class, () -> update.setString(1, "not a value"));
+        }
+    }
+
+    @Test
+    void rejectsBroadOrAmbiguousGridWrites() {
+        Connection connection = session("0.13.4", "INT32");
+        for (String sql : Arrays.asList("DELETE FROM " + TABLE, "DELETE FROM " + TABLE + " WHERE Time > ?",
+                "UPDATE " + TABLE + " SET Time=? WHERE Time=?", "UPDATE " + TABLE + " SET s1=? WHERE Time=?",
+                "UPDATE " + TABLE + " SET s0=? WHERE Time=? OR Time=?",
+                "INSERT INTO " + TABLE + " (s0) VALUES (?)",
+                "DELETE FROM `root.elsewhere`.`line.dev.s0` WHERE Time=?")) {
+            assertThrows(SQLException.class, () -> connection.prepareStatement(sql), sql);
+        }
+        assertTrue(events.isEmpty());
+    }
+
+    @Test
+    void onlyMarksSingleSeriesPreviewsWritableOnTheCurrentStatement() throws SQLException {
+        ResultSetMetaData columns = JdbcProxy.wrap(ResultSetMetaData.class, (self, method, args) -> {
+            switch (method.getName()) {
+                case "getColumnCount":
+                    return 2;
+                case "getColumnType":
+                    return Types.TIMESTAMP;
+                case "getColumnLabel":
+                    return "Time";
+                case "isReadOnly":
+                    return true;
+                case "isWritable":
+                    return false;
+                default:
+                    throw new AssertionError(method);
+            }
+        });
+        ResultSet rows = JdbcProxy.wrap(ResultSet.class, (self, method, args) -> {
+            if (method.getName().equals("getMetaData")) {
+                return columns;
+            }
+            throw new AssertionError(method);
+        });
+        Connection connection = session("0.13.4", "INT32", rows);
+        try (Statement s = connection.createStatement()) {
+            assertTrue(s.execute("SELECT * FROM " + TABLE));
+            ResultSetMetaData preview = s.getResultSet().getMetaData();
+            assertTrue(preview.isWritable(2));
+            for (int column = 1; column <= 2; column++) {
+                assertEquals("root.demo", preview.getCatalogName(column));
+                assertEquals("", preview.getSchemaName(column));
+                assertEquals("line.dev.s0", preview.getTableName(column));
+            }
+            assertEquals("Time", preview.getColumnName(1));
+            assertEquals("s0", preview.getColumnName(2));
+            assertEquals(Types.INTEGER, preview.getColumnType(2));
+            assertTrue(s.executeQuery("SELECT s0 FROM root.demo.line.dev").getMetaData().isReadOnly(2));
+            connection.setReadOnly(true);
+            assertTrue(s.executeQuery("SELECT * FROM " + TABLE).getMetaData().isReadOnly(2));
+        }
+    }
+
+    @Test
+    void enforcesReadOnlyEvenAfterPreparingAndRefreshesMetadataAfterWrite() throws SQLException {
+        Connection connection = session("0.13.4", "INT32");
+        String sql = "INSERT INTO root.demo.line.dev(time,s0) VALUES (?,?)";
+        try (PreparedStatement add = connection.prepareStatement(sql)) {
+            assertEquals(sql, events.get(0));
+            assertTrue(connection.getMetaData().getColumns("root.demo", null, "line.dev.s0", "%").next());
+            connection.setReadOnly(true);
+            assertEquals("25006", assertThrows(SQLException.class, add::executeUpdate).getSQLState());
+            assertThrows(SQLException.class, add::addBatch);
+            connection.setReadOnly(false);
+            add.executeUpdate();
+            assertFalse(connection.getMetaData().getColumns("root.demo", null, "line.dev.s0", "%").next());
+        }
+    }
+
+    private Connection session(String version, String type) {
+        return session(version, type, null);
+    }
+
+    private Connection session(String version, String type, ResultSet data) {
+        Statement query = JdbcProxy.wrap(Statement.class, (self, method, args) -> {
+            if (method.getName().equals("close")) {
+                return null;
+            }
+            if (method.getName().equals("execute")) {
+                return true;
+            }
+            if (method.getName().equals("getResultSet") || ((String) args[0]).startsWith("SELECT ")) {
+                return data;
+            }
+            if ("SHOW VERSION".equals(args[0])) {
+                return MetadataRows.result("version", Collections.singletonList(new Object[]{version}));
+            }
+            assertEquals("SHOW TIMESERIES", args[0]);
+            if (events.contains("executeUpdate")) {
+                return MetadataRows.empty("path alias storage_group data_type");
+            }
+            return MetadataRows.result("path alias storage_group data_type", Collections.singletonList(
+                    new Object[]{"root.demo.line.dev.s0", null, "root.demo", type}));
+        });
+        PreparedStatement write = JdbcProxy.wrap(PreparedStatement.class, (self, method, args) -> {
+            switch (method.getName()) {
+                case "close":
+                    return null;
+                case "executeUpdate":
+                    events.add("executeUpdate");
+                    return 0;
+                default:
+                    events.add(args[0] + "=" + args[1]);
+                    return null;
+            }
+        });
+        return TreeSession.open(JdbcProxy.wrap(Connection.class, (self, method, args) -> {
+            switch (method.getName()) {
+                case "getMetaData":
+                    return null;
+                case "createStatement":
+                    return query;
+                case "prepareStatement":
+                    assertEquals(1, args.length);
+                    events.add((String) args[0]);
+                    return write;
+                default:
+                    throw new AssertionError(method);
+            }
+        }));
+    }
+}

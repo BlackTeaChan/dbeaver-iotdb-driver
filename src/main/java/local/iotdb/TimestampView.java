@@ -1,6 +1,7 @@
 package local.iotdb;
 
 import java.lang.reflect.Method;
+import java.sql.JDBCType;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -20,12 +21,16 @@ final class TimestampView {
     }
 
     static ResultSet wrap(ResultSet rows) throws SQLException {
+        return wrap(rows, null, true);
+    }
+
+    static ResultSet wrap(ResultSet rows, Series series, boolean readOnly) throws SQLException {
         ResultSetMetaData metadata = rows.getMetaData();
         if (metadata == null || metadata.getColumnCount() == 0 || metadata.getColumnType(1) != Types.TIMESTAMP
                 || !"Time".equalsIgnoreCase(metadata.getColumnLabel(1))) {
             return rows;
         }
-        ResultSetMetaData view = timestampMetadata(metadata);
+        ResultSetMetaData view = timestampMetadata(metadata, metadata.getColumnCount() == 2 ? series : null, readOnly);
         return JdbcProxy.wrap(ResultSet.class, (self, method, args) -> {
             if (method.getName().equals("getMetaData")) {
                 return view;
@@ -49,8 +54,35 @@ final class TimestampView {
         return Integer.valueOf(1).equals(column) || "Time".equalsIgnoreCase(String.valueOf(column));
     }
 
-    private static ResultSetMetaData timestampMetadata(ResultSetMetaData metadata) {
+    private static ResultSetMetaData timestampMetadata(ResultSetMetaData metadata, Series series,
+                                                       boolean readOnly) {
         return JdbcProxy.wrap(ResultSetMetaData.class, (self, method, args) -> {
+            // The base driver reports different table names for Time and the value.
+            // Both columns must identify the same virtual table for DBeaver to find its key.
+            if (series != null && args != null && args.length == 1 && args[0] instanceof Integer) {
+                int column = (int) args[0];
+                switch (method.getName()) {
+                    case "getCatalogName":
+                        return series.catalog;
+                    case "getSchemaName":
+                        return "";
+                    case "getTableName":
+                        return series.relativePath;
+                    case "getColumnLabel":
+                    case "getColumnName":
+                        return column == 1 ? "Time" : series.sensor;
+                    case "getColumnType":
+                        return column == 1 ? Types.TIMESTAMP : series.jdbcType();
+                    case "getColumnTypeName":
+                        return column == 1 ? "TIMESTAMP" : JDBCType.valueOf(series.jdbcType()).getName();
+                    case "isReadOnly":
+                        return readOnly;
+                    case "isWritable":
+                        return !readOnly;
+                    default:
+                        break;
+                }
+            }
             if (args != null && args.length == 1 && Integer.valueOf(1).equals(args[0])) {
                 switch (method.getName()) {
                     case "getColumnTypeName":

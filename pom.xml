@@ -8,7 +8,7 @@
     <artifactId>dbeaver-iotdb-driver</artifactId>
     <version>1.0.0</version>
     <name>DBeaver IoTDB Tree Driver</name>
-    <description>Read-only tree browsing for Apache IoTDB 0.13.4 in DBeaver.</description>
+    <description>Browse and write local or remote Apache IoTDB timeseries in DBeaver.</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

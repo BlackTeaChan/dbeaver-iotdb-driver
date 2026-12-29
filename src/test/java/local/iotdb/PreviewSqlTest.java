@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.sql.SQLException;
-import java.sql.SQLFeatureNotSupportedException;
 import java.util.Arrays;
 import java.util.Collections;
 import org.junit.jupiter.api.Test;
@@ -79,9 +78,11 @@ class PreviewSqlTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"DELETE FROM root.demo.**", "INSERT INTO root.demo.meter(time,amps) VALUES(1,2)",
-            "SELECT amps INTO root.copy.meter FROM root.demo.meter", "SHOW TIMESERIES; DROP USER demo"})
-    void blocksWritesAndMultipleStatements(String sql) {
-        assertThrows(SQLFeatureNotSupportedException.class, () -> preview.translate(sql));
+    @ValueSource(strings = {"DELETE FROM root.demo.meter.amps WHERE time = 1",
+            "INSERT INTO root.demo.meter(time,amps) VALUES(1,2)", "SET STORAGE GROUP TO root.demo",
+            "CREATE TIMESERIES root.demo.meter.amps WITH DATATYPE=INT32, ENCODING=PLAIN",
+            "SELECT amps INTO root.copy.meter FROM root.demo.meter"})
+    void passesNativeWritesThroughUnchanged(String sql) throws SQLException {
+        assertEquals(sql, preview.translate(sql));
     }
 }

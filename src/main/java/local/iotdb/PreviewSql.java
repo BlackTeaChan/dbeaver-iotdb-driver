@@ -1,7 +1,6 @@
 package local.iotdb;
 
 import java.sql.SQLException;
-import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -32,23 +31,40 @@ final class PreviewSql {
         List<Series> load() throws SQLException;
     }
 
-    String translate(String input) throws SQLException {
-        if (input == null || !READ.matcher(input).matches() || INTO.matcher(input).find()) {
-            throw new SQLFeatureNotSupportedException("This profile only supports read queries.");
-        }
+    static boolean isReadQuery(String sql) {
+        return sql != null && READ.matcher(sql).matches() && !INTO.matcher(sql).find();
+    }
 
+    static final class Query {
+        final String sql;
+        final Series series;
+
+        Query(String sql, Series series) {
+            this.sql = sql;
+            this.series = series;
+        }
+    }
+
+    String translate(String input) throws SQLException {
+        return plan(input).sql;
+    }
+
+    Query plan(String input) throws SQLException {
+        if (input == null || input.trim().isEmpty()) {
+            throw new SQLException("SQL cannot be empty.");
+        }
         Matcher query = PREVIEW.matcher(input);
-        if (!query.matches()) {
-            return input;
+        if (!query.matches() || !isReadQuery(input)) {
+            return new Query(input, null);
         }
         String name = query.group(2).replace("`", "").replace("\"", "");
         if (name.indexOf('.') < 0) {
-            return input;
+            return new Query(input, null);
         }
 
         Series series = resolve(name, source.load());
         if (series == null) {
-            return input;
+            return new Query(input, null);
         }
         if (!SIMPLE_PATH.matcher(series.path).matches()) {
             throw new SQLException("Use native IoTDB SQL for quoted path nodes.");
@@ -59,7 +75,7 @@ final class PreviewSql {
         boolean data = query.group(1).equals("*");
         String projection = data ? sensor + " AS " + sensor : "COUNT(" + sensor + ")";
         String tail = previewTail(query.group(3), series.sensor, backticks, data);
-        return "SELECT " + projection + " FROM " + series.device + tail;
+        return new Query("SELECT " + projection + " FROM " + series.device + tail, data ? series : null);
     }
 
     private static Series resolve(String name, List<Series> series) throws SQLException {

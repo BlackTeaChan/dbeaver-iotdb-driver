@@ -11,7 +11,6 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.Arrays;
@@ -20,15 +19,24 @@ import org.junit.jupiter.api.Test;
 
 class TreeDriverTest {
     @Test
-    void onlyAcceptsTheLocalProfile() throws SQLException {
+    void acceptsLocalAndRemoteEndpointsWithExplicitPorts() throws SQLException {
         TreeDriver driver = new TreeDriver();
         String url = "jdbc:iotdb://127.0.0.1:6667";
         assertTrue(driver.acceptsURL(url));
         assertTrue(driver.acceptsURL(url + "/"));
         assertFalse(driver.acceptsURL(null));
         assertFalse(driver.acceptsURL(url + "?sql_dialect=tree"));
-        assertFalse(driver.acceptsURL("jdbc:iotdb://127.0.0.1:6668"));
-        assertNull(driver.connect("jdbc:iotdb://example.org:6667", new Properties()));
+        assertTrue(driver.acceptsURL("jdbc:iotdb://127.0.0.1:6668"));
+        assertTrue(driver.acceptsURL("jdbc:iotdb://example.org:6667/"));
+        assertTrue(driver.acceptsURL("jdbc:iotdb://node-a:12345"));
+        assertTrue(driver.acceptsURL("jdbc:iotdb://192.0.2.15:1"));
+        assertTrue(driver.acceptsURL("jdbc:iotdb://localhost:65535/"));
+        for (String invalid : Arrays.asList("jdbc:iotdb://:6667", "jdbc:iotdb://example.org",
+                "jdbc:iotdb://host:0", "jdbc:iotdb://host:65536", "jdbc:iotdb://host:123/extra",
+                "jdbc:iotdb://bad host:6667/", "jdbc:iotdb://user@host:6667", "jdbc:mysql://host:6667")) {
+            assertFalse(driver.acceptsURL(invalid), invalid);
+            assertNull(driver.connect(invalid, new Properties()));
+        }
     }
 
     @Test
@@ -107,17 +115,40 @@ class TreeDriverTest {
     }
 
     @Test
-    void rejectsUpdatesBeforeDelegating() throws SQLException {
+    void usesTimeAsTheUniqueKeyOfOneMeasurement() throws SQLException {
+        DatabaseMetaData metadata = browsingSession().getMetaData();
+        try (ResultSet keys = metadata.getPrimaryKeys("root.demo", null, "line.a.meter.volts")) {
+            assertTrue(keys.next());
+            assertEquals("Time", keys.getString("COLUMN_NAME"));
+            assertEquals(1, keys.getShort("KEY_SEQ"));
+            assertFalse(keys.next());
+        }
+    }
+
+    @Test
+    void supportsExplicitReadOnlyMode() throws SQLException {
         Connection connection = browsingSession();
+        assertFalse(connection.isReadOnly());
+        assertFalse(connection.getMetaData().isReadOnly());
+        connection.setReadOnly(true);
         assertTrue(connection.isReadOnly());
+        assertTrue(connection.getMetaData().isReadOnly());
         assertSame(connection, connection.getMetaData().getConnection());
-        assertThrows(SQLFeatureNotSupportedException.class, () -> connection.prepareStatement("DELETE FROM root.demo"));
+        assertThrows(SQLException.class, () -> connection.prepareStatement("DELETE FROM root.demo"));
         try (Statement statement = connection.createStatement()) {
             assertSame(connection, statement.getConnection());
-            assertThrows(SQLFeatureNotSupportedException.class, () -> statement.execute("DROP DATABASE root.demo"));
-            assertThrows(SQLFeatureNotSupportedException.class, () -> statement.executeUpdate("DELETE FROM root.demo"));
-            assertThrows(SQLFeatureNotSupportedException.class, statement::executeBatch);
+            assertThrows(SQLException.class, () -> statement.execute("DROP DATABASE root.demo"));
+            assertThrows(SQLException.class, () -> statement.executeUpdate("DELETE FROM root.demo"));
+            assertThrows(SQLException.class, () -> statement.addBatch("DELETE FROM root.demo"));
+            assertThrows(SQLException.class, () -> statement.execute("SELECT * INTO root.dest FROM root.demo"));
+            assertThrows(SQLException.class, () -> statement.execute("SHOW TIMESERIES; DROP USER demo"));
+            assertThrows(SQLException.class, statement::executeBatch);
+            try (ResultSet rows = statement.executeQuery("SHOW TIMESERIES")) {
+                assertTrue(rows.next());
+            }
         }
+        connection.setReadOnly(false);
+        assertFalse(connection.isReadOnly());
     }
 
     // Only the native SHOW TIMESERIES result is needed to exercise the JDBC tree.

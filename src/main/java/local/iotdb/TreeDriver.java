@@ -1,5 +1,7 @@
 package local.iotdb;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverPropertyInfo;
@@ -11,12 +13,26 @@ import org.apache.iotdb.jdbc.IoTDBDriver;
 
 /** DBeaver entry point. IoTDB's JDBC driver handles transport and authentication. */
 public final class TreeDriver implements Driver {
-    private static final String LOCAL_URL = "jdbc:iotdb://127.0.0.1:6667";
+    private static final String PREFIX = "jdbc:iotdb://";
     private final IoTDBDriver base = new IoTDBDriver();
 
     @Override
     public boolean acceptsURL(String url) {
-        return LOCAL_URL.equals(url) || (LOCAL_URL + "/").equals(url);
+        if (url == null || !url.startsWith(PREFIX)) {
+            return false;
+        }
+        try {
+            URI endpoint = new URI(url.substring("jdbc:".length()));
+            String host = endpoint.getHost();
+            String path = endpoint.getRawPath();
+            // The upstream 0.13.4 URL parser accepts one host:port pair, without IPv6 literals.
+            return host != null && host.indexOf(':') < 0
+                    && endpoint.getPort() > 0 && endpoint.getPort() <= 65535
+                    && endpoint.getRawUserInfo() == null && endpoint.getRawFragment() == null
+                    && endpoint.getRawQuery() == null && (path.isEmpty() || path.equals("/"));
+        } catch (URISyntaxException invalid) {
+            return false;
+        }
     }
 
     @Override
