@@ -1,7 +1,6 @@
 package local.iotdb;
 
 import java.lang.reflect.Method;
-import java.sql.JDBCType;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -57,10 +56,30 @@ final class TimestampView {
     private static ResultSetMetaData timestampMetadata(ResultSetMetaData metadata, Series series,
                                                        boolean readOnly) {
         return JdbcProxy.wrap(ResultSetMetaData.class, (self, method, args) -> {
+            if (args == null || args.length != 1 || !(args[0] instanceof Integer)) {
+                return JdbcProxy.call(metadata, method, args);
+            }
+            int column = (int) args[0];
+            if (column == 1) {
+                switch (method.getName()) {
+                    case "getColumnType":
+                        return Types.TIMESTAMP;
+                    case "getColumnTypeName":
+                        return "TIMESTAMP";
+                    case "getColumnClassName":
+                        return Timestamp.class.getName();
+                    case "getScale":
+                        return 3;
+                    case "getPrecision":
+                    case "getColumnDisplaySize":
+                        return 23;
+                    default:
+                        break;
+                }
+            }
             // The base driver reports different table names for Time and the value.
             // Both columns must identify the same virtual table for DBeaver to find its key.
-            if (series != null && args != null && args.length == 1 && args[0] instanceof Integer) {
-                int column = (int) args[0];
+            if (series != null && (column == 1 || column == 2)) {
                 switch (method.getName()) {
                     case "getCatalogName":
                         return series.catalog;
@@ -72,28 +91,13 @@ final class TimestampView {
                     case "getColumnName":
                         return column == 1 ? "Time" : series.sensor;
                     case "getColumnType":
-                        return column == 1 ? Types.TIMESTAMP : series.jdbcType();
+                        return series.type.jdbc.getVendorTypeNumber();
                     case "getColumnTypeName":
-                        return column == 1 ? "TIMESTAMP" : JDBCType.valueOf(series.jdbcType()).getName();
+                        return series.type.jdbc.getName();
                     case "isReadOnly":
                         return readOnly;
                     case "isWritable":
                         return !readOnly;
-                    default:
-                        break;
-                }
-            }
-            if (args != null && args.length == 1 && Integer.valueOf(1).equals(args[0])) {
-                switch (method.getName()) {
-                    case "getColumnTypeName":
-                        return "TIMESTAMP";
-                    case "getColumnClassName":
-                        return Timestamp.class.getName();
-                    case "getScale":
-                        return 3;
-                    case "getPrecision":
-                    case "getColumnDisplaySize":
-                        return 23;
                     default:
                         break;
                 }

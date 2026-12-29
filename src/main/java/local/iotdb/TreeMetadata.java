@@ -157,7 +157,7 @@ final class TreeMetadata {
         for (Series series : refresh()) {
             if (matchesTable(args, series)) {
                 rows.add(new Object[]{series.catalog, null, series.relativePath, "TABLE",
-                        series.path + "  [" + series.type + "]"});
+                        series.path + "  [" + series.typeName + "]"});
             }
         }
         return MetadataRows.result(MetadataRows.TABLES, rows);
@@ -177,8 +177,9 @@ final class TreeMetadata {
             }
             if (matches(column, series.sensor)) {
                 rows.add(new Object[]{series.catalog, null, series.relativePath, series.sensor,
-                        series.jdbcType(), series.type, null, null, null, 10, DatabaseMetaData.columnNullable,
-                        series.path, null, null, null, null, 2, "YES", null, null, null, null, "NO", "NO"});
+                        series.type.jdbc.getVendorTypeNumber(), series.typeName, null, null, null, 10,
+                        DatabaseMetaData.columnNullable, series.path, null, null, null, null, 2, "YES",
+                        null, null, null, null, "NO", "NO"});
             }
         }
         return MetadataRows.result(MetadataRows.COLUMNS, rows);

@@ -1,5 +1,6 @@
 package local.iotdb;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -44,18 +45,30 @@ final class TreeSession {
                 throw new SQLFeatureNotSupportedException("Stored procedures are disabled.");
             case "createStatement":
                 Statement statement = (Statement) JdbcProxy.call(raw, method, args);
-                return wrapStatement(Statement.class, statement, null);
+                return JdbcProxy.wrap(Statement.class, new StatementHandler(statement, null));
             case "prepareStatement":
-                PreviewSql.Query query = plan((String) args[0]);
-                GridWrite grid = GridWrite.parse(query.sql, metadata);
-                args[0] = query.sql;
-                // Grid edits never return generated keys. IoTDB does not implement that overload.
-                PreparedStatement prepared = grid == null ? (PreparedStatement) JdbcProxy.call(raw, method, args)
-                        : grid.bind(raw.prepareStatement(grid.sql));
-                return wrapStatement(PreparedStatement.class, prepared, query);
+                return prepare(method, args);
             default:
                 return JdbcProxy.call(raw, method, args);
         }
+    }
+
+    private PreparedStatement prepare(Method method, Object[] args) throws Throwable {
+        PreviewSql.Query query = preview.plan((String) args[0]);
+        GridWrite grid = null;
+        if (!query.readQuery) {
+            requireWritable();
+            grid = GridWrite.parse(query.sql, metadata);
+        }
+        PreparedStatement statement;
+        if (grid == null) {
+            args[0] = query.sql;
+            statement = (PreparedStatement) JdbcProxy.call(raw, method, args);
+        } else {
+            // Grid edits never return generated keys. IoTDB does not implement that overload.
+            statement = grid.bind(raw.prepareStatement(grid.sql));
+        }
+        return JdbcProxy.wrap(PreparedStatement.class, new StatementHandler(statement, query));
     }
 
     private void requireWritable() throws SQLException {
@@ -64,19 +77,19 @@ final class TreeSession {
         }
     }
 
-    private PreviewSql.Query plan(String sql) throws SQLException {
-        if (!PreviewSql.isReadQuery(sql)) {
-            requireWritable();
-        }
-        return preview.plan(sql);
-    }
+    // Each statement tracks its own preview between execute() and getResultSet().
+    private final class StatementHandler implements InvocationHandler {
+        private final Statement statement;
+        private final PreviewSql.Query prepared;
+        private Series resultSeries;
 
-    private <T extends Statement> T wrapStatement(Class<T> type, T statement, PreviewSql.Query prepared) {
-        class Execution {
-            Series series;
+        StatementHandler(Statement statement, PreviewSql.Query prepared) {
+            this.statement = statement;
+            this.prepared = prepared;
         }
-        Execution current = new Execution();
-        return JdbcProxy.wrap(type, (self, method, args) -> {
+
+        @Override
+        public Object invoke(Object self, Method method, Object[] args) throws Throwable {
             String name = method.getName();
             if (name.equals("getConnection")) {
                 return handle;
@@ -84,36 +97,38 @@ final class TreeSession {
             if (name.equals("addBatch")) {
                 requireWritable();
                 if (args != null && args.length > 0) {
-                    args[0] = plan((String) args[0]).sql;
+                    args[0] = preview.plan((String) args[0]).sql;
                 }
             }
-            boolean write = false;
-            if (name.startsWith("execute")) {
-                PreviewSql.Query query = prepared;
-                if (args != null && args.length > 0) {
-                    query = plan((String) args[0]);
-                    args[0] = query.sql;
-                }
-                current.series = query == null ? null : query.series;
-                write = name.endsWith("Batch") || name.endsWith("Update")
-                        || query == null || !PreviewSql.isReadQuery(query.sql);
-                if (write) {
-                    requireWritable();
-                }
-            }
-            Object result;
-            try {
-                result = JdbcProxy.call(statement, method, args);
-            } finally {
-                // A batch can partially succeed before the driver reports an error.
-                if (write) {
-                    metadata.invalidate();
-                }
-            }
+            Object result = name.startsWith("execute")
+                    ? execute(method, args)
+                    : JdbcProxy.call(statement, method, args);
             if (result instanceof ResultSet && (name.equals("executeQuery") || name.equals("getResultSet"))) {
-                return TimestampView.wrap((ResultSet) result, current.series, readOnly);
+                return TimestampView.wrap((ResultSet) result, resultSeries, readOnly);
             }
             return result;
-        });
+        }
+
+        private Object execute(Method method, Object[] args) throws Throwable {
+            PreviewSql.Query query = prepared;
+            if (args != null && args.length > 0) {
+                query = preview.plan((String) args[0]);
+                args[0] = query.sql;
+            }
+            resultSeries = query == null ? null : query.series;
+            String name = method.getName();
+            boolean write = name.endsWith("Batch") || name.endsWith("Update") || query == null || !query.readQuery;
+            if (!write) {
+                return JdbcProxy.call(statement, method, args);
+            }
+            // The connection may have switched to read-only after prepareStatement or addBatch.
+            requireWritable();
+            try {
+                return JdbcProxy.call(statement, method, args);
+            } finally {
+                // A batch can partially succeed before the driver reports an error.
+                metadata.invalidate();
+            }
+        }
     }
 }

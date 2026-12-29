@@ -7,10 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
+import java.sql.JDBCType;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -25,14 +27,16 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class GridWriteTest {
     private static final String TABLE = "`root.demo`.`line.dev.s0`";
+    private static final String INSERT = "INSERT INTO " + TABLE + " (`Time`, s0) VALUES (?, ?)";
+    private static final String UPDATE = "UPDATE " + TABLE + " SET s0=? WHERE Time=?";
+
     private final List<String> events = new ArrayList<>();
     private final List<String> setters = new ArrayList<>();
 
     @ParameterizedTest
     @ValueSource(strings = {"0.12.6", "0.13.4"})
     void insertsDBeaverTextTimeAndDecimalIntoFloatSeries(String version) throws SQLException {
-        String sql = "INSERT INTO " + TABLE + " (`Time`, s0) VALUES (?, ?)";
-        try (PreparedStatement insert = session(version, "FLOAT").prepareStatement(sql)) {
+        try (PreparedStatement insert = session(version, "FLOAT").prepareStatement(INSERT)) {
             insert.setString(1, "2026-12-29 00:00:00");
             insert.setBigDecimal(2, new BigDecimal("123.456"));
             insert.executeUpdate();
@@ -52,8 +56,7 @@ class GridWriteTest {
     })
     void convertsDecimalObjectUpdatesToNativeSetters(String type, String input, String method, String expected)
             throws SQLException {
-        String sql = "UPDATE " + TABLE + " SET s0=? WHERE Time=?";
-        try (PreparedStatement update = session("0.13.4", type).prepareStatement(sql)) {
+        try (PreparedStatement update = session("0.13.4", type).prepareStatement(UPDATE)) {
             update.setObject(1, new BigDecimal(input), Types.DECIMAL);
             update.setTimestamp(2, new Timestamp(123));
             update.executeUpdate();
@@ -69,8 +72,7 @@ class GridWriteTest {
             "FLOAT, 1e39", "FLOAT, 1e-50", "DOUBLE, -1e309", "DOUBLE, 1e-400"
     })
     void rejectsFractionalIntegersAndOutOfRangeDecimalsBeforeBinding(String type, String value) throws SQLException {
-        String sql = "UPDATE " + TABLE + " SET s0=? WHERE Time=?";
-        try (PreparedStatement update = session("0.12.6", type).prepareStatement(sql)) {
+        try (PreparedStatement update = session("0.12.6", type).prepareStatement(UPDATE)) {
             SQLException error = assertThrows(SQLException.class, () -> update.setBigDecimal(1, new BigDecimal(value)));
             assertEquals("22003", error.getSQLState());
             assertTrue(setters.isEmpty());
@@ -80,8 +82,7 @@ class GridWriteTest {
     @ParameterizedTest
     @ValueSource(strings = {"0.12.6", "0.13.4"})
     void insertsManuallyEnteredGridTimeAsEpochMilliseconds(String version) throws SQLException {
-        String sql = "INSERT INTO " + TABLE + " (`Time`, s0) VALUES (?, ?)";
-        try (PreparedStatement insert = session(version, "DOUBLE").prepareStatement(sql)) {
+        try (PreparedStatement insert = session(version, "DOUBLE").prepareStatement(INSERT)) {
             insert.setString(1, "2026-12-29 00:00:00");
             insert.setDouble(2, 123.456);
             insert.executeUpdate();
@@ -151,12 +152,48 @@ class GridWriteTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"INT32,37", "INT64,1700000000123", "FLOAT,3.25", "DOUBLE,-12.5", "BOOLEAN,true"})
-    void parsesValuesFromTheGenericTextEditor(String type, String value) throws SQLException {
-        try (PreparedStatement update = session("0.13.4", type).prepareStatement(
-                "UPDATE " + TABLE + " SET s0=? WHERE Time=?")) {
+    @CsvSource({
+            "BOOLEAN, BOOLEAN, true, setBoolean",
+            "INT32, INTEGER, 37, setInt",
+            "INT64, BIGINT, 1700000000123, setLong",
+            "FLOAT, FLOAT, 3.25, setFloat",
+            "DOUBLE, DOUBLE, -12.5, setDouble",
+            "TEXT, VARCHAR, sample, setString"
+    })
+    void matchesGridSettersToColumnMetadata(String type, JDBCType jdbc, String value, String setter)
+            throws SQLException {
+        Connection connection = session("0.13.4", type);
+        assertMeasurementColumn(connection, type, jdbc);
+        try (PreparedStatement update = connection.prepareStatement(UPDATE)) {
             update.setString(1, value);
-            assertEquals("2=" + value, events.get(1));
+            assertEquals(Collections.singletonList(setter), setters);
+            assertEquals("2=" + (jdbc == JDBCType.VARCHAR ? "'" + value + "'" : value), events.get(1));
+        }
+    }
+
+    @Test
+    void keepsUnknownTypesVisibleWithoutGuessingHowToWriteThem() throws SQLException {
+        Connection connection = session("0.13.4", "FUTURE_TYPE");
+        assertMeasurementColumn(connection, "FUTURE_TYPE", JDBCType.VARCHAR);
+        try (PreparedStatement update = connection.prepareStatement(UPDATE)) {
+            assertThrows(SQLFeatureNotSupportedException.class, () -> update.setString(1, "42"));
+            assertTrue(setters.isEmpty());
+        }
+    }
+
+    private static void assertMeasurementColumn(Connection connection, String type, JDBCType jdbc) throws SQLException {
+        try (ResultSet columns = connection.getMetaData().getColumns("root.demo", null, "line.dev.s0", "s0")) {
+            assertTrue(columns.next());
+            assertEquals(type, columns.getString("TYPE_NAME"));
+            assertEquals(jdbc.getVendorTypeNumber().intValue(), columns.getInt("DATA_TYPE"));
+            assertFalse(columns.next());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INT32", "INT64", "FLOAT", "DOUBLE", "BOOLEAN"})
+    void rejectsInvalidValuesFromTheGenericTextEditor(String type) throws SQLException {
+        try (PreparedStatement update = session("0.13.4", type).prepareStatement(UPDATE)) {
             assertThrows(SQLException.class, () -> update.setString(1, "1, 2"));
             assertThrows(SQLException.class, () -> update.setString(1, "not a value"));
         }
@@ -168,6 +205,8 @@ class GridWriteTest {
         for (String sql : Arrays.asList("DELETE FROM " + TABLE, "DELETE FROM " + TABLE + " WHERE Time > ?",
                 "UPDATE " + TABLE + " SET Time=? WHERE Time=?", "UPDATE " + TABLE + " SET s1=? WHERE Time=?",
                 "UPDATE " + TABLE + " SET s0=? WHERE Time=? OR Time=?",
+                "UPDATE " + TABLE + " SET `s0=? WHERE Time=?",
+                "DELETE FROM " + TABLE + " WHERE Time`=?",
                 "INSERT INTO " + TABLE + " (s0) VALUES (?)",
                 "DELETE FROM `root.elsewhere`.`line.dev.s0` WHERE Time=?")) {
             assertThrows(SQLException.class, () -> connection.prepareStatement(sql), sql);
@@ -225,7 +264,9 @@ class GridWriteTest {
         try (PreparedStatement add = connection.prepareStatement(sql)) {
             assertEquals(sql, events.get(0));
             assertTrue(connection.getMetaData().getColumns("root.demo", null, "line.dev.s0", "%").next());
+            add.addBatch();
             connection.setReadOnly(true);
+            assertEquals("25006", assertThrows(SQLException.class, add::executeBatch).getSQLState());
             assertEquals("25006", assertThrows(SQLException.class, add::executeUpdate).getSQLState());
             assertThrows(SQLException.class, add::addBatch);
             connection.setReadOnly(false);
@@ -262,6 +303,7 @@ class GridWriteTest {
         PreparedStatement write = JdbcProxy.wrap(PreparedStatement.class, (self, method, args) -> {
             switch (method.getName()) {
                 case "close":
+                case "addBatch":
                     return null;
                 case "executeUpdate":
                     events.add("executeUpdate");

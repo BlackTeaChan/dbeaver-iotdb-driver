@@ -10,7 +10,6 @@ import java.util.regex.Pattern;
 final class PreviewSql {
     private static final Pattern READ = Pattern.compile("(?is)^\\s*(SELECT|SHOW|COUNT|LIST|EXPLAIN)\\b[^;]*;?\\s*$");
     private static final Pattern INTO = Pattern.compile("(?i)\\bINTO\\b");
-    private static final Pattern SIMPLE_PATH = Pattern.compile("root(?:[.][a-zA-Z0-9_\\p{IsHan}]+){2,}");
     private static final Pattern PREVIEW = Pattern.compile(
             "(?is)^\\s*SELECT\\s+(\\*|COUNT\\s*\\(\\s*\\*\\s*\\))\\s+FROM\\s+([^\\s;]+)(?=\\s|;|$)(.*)$");
     // Skip string literals so filter text is never mistaken for a column or sort instruction.
@@ -31,17 +30,15 @@ final class PreviewSql {
         List<Series> load() throws SQLException;
     }
 
-    static boolean isReadQuery(String sql) {
-        return sql != null && READ.matcher(sql).matches() && !INTO.matcher(sql).find();
-    }
-
     static final class Query {
         final String sql;
         final Series series;
+        final boolean readQuery;
 
-        Query(String sql, Series series) {
+        private Query(String sql, Series series, boolean readQuery) {
             this.sql = sql;
             this.series = series;
+            this.readQuery = readQuery;
         }
     }
 
@@ -53,29 +50,26 @@ final class PreviewSql {
         if (input == null || input.trim().isEmpty()) {
             throw new SQLException("SQL cannot be empty.");
         }
+        boolean readQuery = READ.matcher(input).matches() && !INTO.matcher(input).find();
         Matcher query = PREVIEW.matcher(input);
-        if (!query.matches() || !isReadQuery(input)) {
-            return new Query(input, null);
+        if (!readQuery || !query.matches()) {
+            return new Query(input, null, readQuery);
         }
         String name = query.group(2).replace("`", "").replace("\"", "");
         if (name.indexOf('.') < 0) {
-            return new Query(input, null);
+            return new Query(input, null, true);
         }
 
         Series series = resolve(name, source.load());
         if (series == null) {
-            return new Query(input, null);
+            return new Query(input, null, true);
         }
-        if (!SIMPLE_PATH.matcher(series.path).matches()) {
-            throw new SQLException("Use native IoTDB SQL for quoted path nodes.");
-        }
-
-        boolean backticks = serverVersion.get().supportsBackticks();
-        String sensor = backticks ? "`" + series.sensor + "`" : series.sensor;
+        ServerVersion version = serverVersion.get();
+        String sensor = series.sqlSensor(version);
         boolean data = query.group(1).equals("*");
         String projection = data ? sensor + " AS " + sensor : "COUNT(" + sensor + ")";
-        String tail = previewTail(query.group(3), series.sensor, backticks, data);
-        return new Query("SELECT " + projection + " FROM " + series.device + tail, data ? series : null);
+        String tail = previewTail(query.group(3), series.sensor, version.supportsBackticks(), data);
+        return new Query("SELECT " + projection + " FROM " + series.device + tail, data ? series : null, true);
     }
 
     private static Series resolve(String name, List<Series> series) throws SQLException {
