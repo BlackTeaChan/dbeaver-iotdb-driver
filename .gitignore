@@ -1,0 +1,20 @@
+# Build and local verification
+/target/
+/work/
+*.class
+*.jar
+*.log
+
+# IDE and OS files
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+.vscode/
+.DS_Store
+
+# Local connection settings
+.env
+.env.*
+.dbeaver/
