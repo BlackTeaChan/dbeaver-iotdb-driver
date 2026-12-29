@@ -23,6 +23,7 @@ final class TreeMetadata {
 
     private final Connection raw;
     private final Connection handle;
+    private ServerVersion version;
     private List<Series> snapshot;
     private long readAt;
 
@@ -34,6 +35,13 @@ final class TreeMetadata {
     DatabaseMetaData view() throws SQLException {
         DatabaseMetaData delegate = raw.getMetaData();
         return JdbcProxy.wrap(DatabaseMetaData.class, (self, method, args) -> lookup(delegate, method, args));
+    }
+
+    synchronized ServerVersion serverVersion() {
+        if (version == null || version == ServerVersion.UNKNOWN) {
+            version = ServerVersion.read(raw);
+        }
+        return version;
     }
 
     // Column lookups and previews can reuse the snapshot taken while expanding the tree.
@@ -62,6 +70,12 @@ final class TreeMetadata {
         switch (method.getName()) {
             case "getConnection":
                 return handle;
+            case "getDatabaseProductVersion":
+                return serverVersion().product;
+            case "getDatabaseMajorVersion":
+                return serverVersion().major;
+            case "getDatabaseMinorVersion":
+                return serverVersion().minor;
             case "getIdentifierQuoteString":
                 return "`";
             case "getCatalogTerm":

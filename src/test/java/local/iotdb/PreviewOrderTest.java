@@ -15,9 +15,13 @@ class PreviewOrderTest {
     private static void check(String tail, String expected) throws SQLException {
         Series series = new Series("root.demo.line.meter.s0", "root.demo", "BOOLEAN");
         PreviewSql.SeriesSource source = () -> Collections.singletonList(series);
-        String translated = PreviewSql.translate(GRID + tail, source);
-        assertEquals(NATIVE + expected, translated);
-        assertEquals(translated, PreviewSql.translate(translated, source));
+        for (String version : new String[]{"0.12.6", "0.13.4"}) {
+            PreviewSql preview = new PreviewSql(source, () -> ServerVersion.parse(version));
+            String translated = preview.translate(GRID + tail);
+            String projection = version.equals("0.12.6") ? NATIVE.replace("`", "") : NATIVE;
+            assertEquals(projection + expected, translated);
+            assertEquals(translated, preview.translate(translated));
+        }
     }
 
     @ParameterizedTest

@@ -12,6 +12,7 @@ final class TreeSession {
     private final Connection raw;
     private final Connection handle;
     private final TreeMetadata metadata;
+    private final PreviewSql preview;
 
     static Connection open(Connection raw) {
         return new TreeSession(raw).handle;
@@ -21,6 +22,7 @@ final class TreeSession {
         this.raw = raw;
         this.handle = JdbcProxy.wrap(Connection.class, this::connection);
         this.metadata = new TreeMetadata(raw, handle);
+        this.preview = new PreviewSql(metadata::currentSeries, metadata::serverVersion);
     }
 
     private Object connection(Object self, Method method, Object[] args) throws Throwable {
@@ -38,7 +40,7 @@ final class TreeSession {
                 Statement statement = (Statement) JdbcProxy.call(raw, method, args);
                 return wrapStatement(Statement.class, statement);
             case "prepareStatement":
-                args[0] = PreviewSql.translate((String) args[0], metadata::currentSeries);
+                args[0] = preview.translate((String) args[0]);
                 PreparedStatement prepared = (PreparedStatement) JdbcProxy.call(raw, method, args);
                 return wrapStatement(PreparedStatement.class, prepared);
             default:
@@ -56,7 +58,7 @@ final class TreeSession {
                 throw new SQLFeatureNotSupportedException("Updates are disabled in this profile.");
             }
             if ((name.equals("execute") || name.equals("executeQuery")) && args != null && args.length > 0) {
-                args[0] = PreviewSql.translate((String) args[0], metadata::currentSeries);
+                args[0] = preview.translate((String) args[0]);
             }
             Object result = JdbcProxy.call(statement, method, args);
             if (result instanceof ResultSet && (name.equals("executeQuery") || name.equals("getResultSet"))) {

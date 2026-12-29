@@ -3,6 +3,7 @@ package local.iotdb;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -10,15 +11,20 @@ import java.util.regex.Pattern;
 final class PreviewSql {
     private static final Pattern READ = Pattern.compile("(?is)^\\s*(SELECT|SHOW|COUNT|LIST|EXPLAIN)\\b[^;]*;?\\s*$");
     private static final Pattern INTO = Pattern.compile("(?i)\\bINTO\\b");
-    private static final Pattern SIMPLE_PATH = Pattern.compile("root(?:[.][a-zA-Z0-9_]+){2,}");
+    private static final Pattern SIMPLE_PATH = Pattern.compile("root(?:[.][a-zA-Z0-9_\\p{IsHan}]+){2,}");
     private static final Pattern PREVIEW = Pattern.compile(
             "(?is)^\\s*SELECT\\s+(\\*|COUNT\\s*\\(\\s*\\*\\s*\\))\\s+FROM\\s+([^\\s;]+)(?=\\s|;|$)(.*)$");
-    // Skip quoted filters and match only an explicit sort on the grid's time column.
-    private static final Pattern TIME_ORDER = Pattern.compile(
-            "(?is)'(?:''|\\\\.|[^'\\\\])*+'|\"(?:\"\"|\\\\.|[^\"\\\\])*+\"|`[^`]*`"
+    // Skip string literals so filter text is never mistaken for a column or sort instruction.
+    private static final Pattern TAIL_TOKEN = Pattern.compile(
+            "(?is)'(?:''|\\\\.|[^'\\\\])*+'|\"(?:\"\"|\\\\.|[^\"\\\\])*+\"|`([^`]*)`"
                     + "|\\bORDER\\s+BY\\s+(`Time`|\"Time\"|1\\b)");
 
-    private PreviewSql() {
+    private final SeriesSource source;
+    private final Supplier<ServerVersion> serverVersion;
+
+    PreviewSql(SeriesSource source, Supplier<ServerVersion> serverVersion) {
+        this.source = source;
+        this.serverVersion = serverVersion;
     }
 
     @FunctionalInterface
@@ -26,7 +32,7 @@ final class PreviewSql {
         List<Series> load() throws SQLException;
     }
 
-    static String translate(String input, SeriesSource source) throws SQLException {
+    String translate(String input) throws SQLException {
         if (input == null || !READ.matcher(input).matches() || INTO.matcher(input).find()) {
             throw new SQLFeatureNotSupportedException("This profile only supports read queries.");
         }
@@ -48,10 +54,11 @@ final class PreviewSql {
             throw new SQLException("Use native IoTDB SQL for quoted path nodes.");
         }
 
-        String sensor = "`" + series.sensor + "`";
+        boolean backticks = serverVersion.get().supportsBackticks();
+        String sensor = backticks ? "`" + series.sensor + "`" : series.sensor;
         boolean data = query.group(1).equals("*");
         String projection = data ? sensor + " AS " + sensor : "COUNT(" + sensor + ")";
-        String tail = data ? previewOrder(query.group(3)) : query.group(3);
+        String tail = previewTail(query.group(3), series.sensor, backticks, data);
         return "SELECT " + projection + " FROM " + series.device + tail;
     }
 
@@ -68,14 +75,21 @@ final class PreviewSql {
         return chosen;
     }
 
-    // Normalize an explicit column reference, leaving IoTDB's default order untouched.
-    private static String previewOrder(String tail) {
-        Matcher token = TIME_ORDER.matcher(tail);
+    // IoTDB 0.12 rejects backticks. Only unwrap columns known to belong to this preview.
+    private static String previewTail(String tail, String sensor, boolean backticks, boolean data) {
+        Matcher token = TAIL_TOKEN.matcher(tail);
+        StringBuilder result = new StringBuilder();
+        int offset = 0;
         while (token.find()) {
-            if (token.group(1) != null) {
-                return tail.substring(0, token.start(1)) + "TIME" + tail.substring(token.end(1));
+            String column = token.group(1);
+            if (data && token.group(2) != null) {
+                result.append(tail, offset, token.start(2)).append("TIME");
+                offset = token.end(2);
+            } else if (!backticks && (sensor.equals(column) || "Time".equalsIgnoreCase(column))) {
+                result.append(tail, offset, token.start()).append(column);
+                offset = token.end();
             }
         }
-        return tail;
+        return offset == 0 ? tail : result.append(tail, offset, tail.length()).toString();
     }
 }
